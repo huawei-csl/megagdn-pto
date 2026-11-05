@@ -65,6 +65,7 @@ from megagdn_pto.fast_inverse import (
     solve_tril,
 )
 from megagdn_pto.kernel_libs import (
+    chunk_o_workspaces,
     load_chunk_cumsum,
     load_chunk_h,
     load_chunk_o,
@@ -606,9 +607,12 @@ def bench_chunk_o(H, HG, T, tc, cu_seqlens, dev, stream, bd):
     )
     torch.npu.synchronize()
     msk = torch.tril(torch.ones(C_PTO, C_PTO, device=dev), diagonal=0).float()
-    ws1 = torch.zeros(bd, C_PTO, C_PTO, device=dev, dtype=torch.float16)
-    ws2 = torch.zeros(bd, C_PTO, D, device=dev, dtype=torch.float16)
-    ws3 = torch.zeros(bd, C_PTO, C_PTO, device=dev, dtype=torch.float16)
+    # Sized by the kernel's mailbox ring, not by the core count: chunk_o gives
+    # each work item its own slot, so a bd-sized allocation has the last cores
+    # writing past the end (an aicore "invalid GM address" once the overrun
+    # leaves mapped memory, silent corruption below that).
+    ws1, ws2, ws3 = chunk_o_workspaces(
+        chunk_size=C_PTO, hidden_size=D, device=dev, block_dim=bd)
     o = torch.empty(1, T, H, D, device=dev, dtype=torch.float16)
 
     def run_pto():
