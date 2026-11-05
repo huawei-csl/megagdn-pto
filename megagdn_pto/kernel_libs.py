@@ -23,6 +23,7 @@ import torch
 
 from megagdn_pto.compile import (
     BLOCK_DIM,
+    CHUNK_O_SLOTS,
     _KERNELS_PTO,
     compile_chunk_kernel,
 )
@@ -426,6 +427,32 @@ def load_chunk_o(
     return lib
 
 
+def chunk_o_workspaces(
+    *,
+    chunk_size: int,
+    hidden_size: int,
+    device: torch.device | str,
+    block_dim: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The three chunk_o mailbox workspaces, sized to the kernel's slot ring.
+
+    The ring depth is part of the kernel's ABI, not an implementation detail:
+    ``chunk_o.cpp`` indexes ``(cid * ChunkOSlots + step % ChunkOSlots)`` for the
+    qk and gated workspaces and ``(cid * 2 * ChunkOSlots + ...)`` for qs/qkv,
+    with ``ChunkOSlots = 2 * GDN_O_PRE_LAUNCH + 2``. A caller that allocates one
+    slot per core therefore has the last cores writing past the end of the first
+    two tensors. Allocate through here rather than by hand, so a change to
+    ``CHUNK_O_PRE_LAUNCH`` reaches every caller at once.
+    """
+    bd = block_dim or BLOCK_DIM
+    slots = bd * CHUNK_O_SLOTS
+    return (
+        torch.zeros(slots, chunk_size, chunk_size, device=device, dtype=torch.float16),
+        torch.zeros(2 * slots, chunk_size, hidden_size, device=device, dtype=torch.float16),
+        torch.zeros(slots, chunk_size, chunk_size, device=device, dtype=torch.float16),
+    )
+
+
 def run_chunk_o(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -454,9 +481,8 @@ def run_chunk_o(
     batch = q.shape[0] if batch_size_override is None else batch_size_override
     cu32 = _ensure_int32(cu_seqlens)
     T = g_sum.shape[1]
-    ws_qk = torch.zeros(bd, chunk_size, chunk_size, device=q.device, dtype=torch.float16)
-    ws_qs = torch.zeros(bd, chunk_size, D, device=q.device, dtype=torch.float16)
-    ws_gated = torch.zeros(bd, chunk_size, chunk_size, device=q.device, dtype=torch.float16)
+    ws_qk, ws_qs, ws_gated = chunk_o_workspaces(
+        chunk_size=chunk_size, hidden_size=D, device=q.device, block_dim=bd)
     lib = load_chunk_o(D, chunk_size)
     stream = torch.npu.current_stream()._as_parameter_
     lib.call_kernel(
