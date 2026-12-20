@@ -90,7 +90,6 @@ def _staged_forward(
     T = q.shape[1]
     D = q.shape[3]
     N_seq = int(cu32.numel()) - 1
-    stream = torch.npu.current_stream()._as_parameter_
 
     dt, di = dev.type, dev.index if dev.index is not None else -1
     msk_lower, msk_full = chunk_gdn_causal_masks(dt, di, C_PTO)
@@ -98,7 +97,7 @@ def _staged_forward(
     g_sum = torch.empty(1, T, H, device=dev, dtype=torch.float32)
     run_chunk_cumsum(
         g.float(), g_sum,
-        stream=stream, chunk_size=C_PTO,
+        chunk_size=C_PTO,
         cu_seqlens=cu32, batch_size_override=N_seq,
     )
     g_t = transpose_gates(g_sum)
@@ -108,7 +107,7 @@ def _staged_forward(
     A = torch.zeros(1, T, H, C_PTO, device=dev, dtype=torch.float16)
     with torch.autograd.profiler.record_function("PTO_kkt"):
         run_scaled_dot_kkt(k, beta, g_sum, msk_lower, A,
-                           stream=stream, g_t=g_t, beta_t=beta_t, chunk_size=C_PTO,
+                           g_t=g_t, beta_t=beta_t, chunk_size=C_PTO,
                            cu_seqlens=cu32, batch_size_override=N_seq, key_heads=Hg)
     torch.npu.synchronize()
 
@@ -120,7 +119,7 @@ def _staged_forward(
     u = torch.empty_like(v)
     with torch.autograd.profiler.record_function("PTO_wy_fast"):
         run_wy_fast(k, v, beta, g_sum, A_inv, w, u,
-                    stream=stream, g_t=g_t, beta_t=beta_t, chunk_size=C_PTO,
+                    g_t=g_t, beta_t=beta_t, chunk_size=C_PTO,
                     cu_seqlens=cu32, batch_size_override=N_seq, key_heads=Hg)
     torch.npu.synchronize()
 
@@ -130,14 +129,14 @@ def _staged_forward(
     fs = torch.zeros(N_seq * H, D, D, device=dev, dtype=torch.float16)
     with torch.autograd.profiler.record_function("PTO_chunk_h"):
         run_chunk_h(k, w, u, g_sum, s, v_new, fs,
-                    stream=stream, g_t=g_t, chunk_size=C_PTO,
+                    g_t=g_t, chunk_size=C_PTO,
                     cu_seqlens=cu32, batch_size_override=N_seq, key_heads=Hg)
     torch.npu.synchronize()
 
     o = torch.empty_like(v)
     with torch.autograd.profiler.record_function("PTO_chunk_o"):
         run_chunk_o(q, k, v_new, s, g_sum, msk_full, o,
-                    stream=stream, g_t=g_t, chunk_size=C_PTO,
+                    g_t=g_t, chunk_size=C_PTO,
                     cu_seqlens=cu32, batch_size_override=N_seq, key_heads=Hg)
     torch.npu.synchronize()
 
@@ -160,11 +159,10 @@ def _mega_forward(
     Hg: int,
     output_final_state: bool,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    stream = torch.npu.current_stream()._as_parameter_
     with torch.autograd.profiler.record_function("PTO_mega_kernel"):
         result = run_mega_kernel(
             q, k, v, g.float(), beta, cu32,
-            stream=stream, chunk_size=C_PTO, scale=scale,
+            chunk_size=C_PTO, scale=scale,
             key_heads=Hg, return_final_state=output_final_state,
         )
     if output_final_state:
