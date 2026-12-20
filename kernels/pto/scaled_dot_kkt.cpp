@@ -658,11 +658,14 @@ AICORE inline void kkt_kernel(__gm__ half *K_handle, __gm__ half *Beta_handle,
         // 1. Convert KK^T from fp16 → fp32 (Cube stored it as fp16 to save GM
         // bandwidth)
         TCVT(a_ub, a_ub_half, pto::RoundMode::CAST_NONE);
+        PipeBarrierVec();
         // 2. Element-wise multiply by gating coefficient
         TMUL(a_ub, a_ub, coeff_ub);
+        PipeBarrierVec();
         // 3. Element-wise multiply by causal mask (lower triangular, zeros
         // above diagonal)
         TMUL(a_ub, a_ub, msk_ub);
+        PipeBarrierVec();
         // 4. Convert result back to fp16 for output
         TCVT(a_ub_half, a_ub, pto::RoundMode::CAST_NONE);
 

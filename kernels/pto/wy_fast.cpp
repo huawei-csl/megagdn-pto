@@ -462,10 +462,12 @@ AICORE void wy_fast_kernel(
             TCOLEXPAND(beta_2d_ub, beta_r_ub);
 
             TCVT(a1_ub, a1_ub_half, pto::RoundMode::CAST_NONE);
+            PipeBarrierVec();
             // Form the beta-scaled tile that the later U = A2 * V matmul
             // consumes.
             //   a2_ub = a1_ub * beta_2d_ub
             TMUL(a2_ub, a1_ub, beta_2d_ub);
+            PipeBarrierVec();
             TCVT(a2_ub_half, a2_ub, pto::RoundMode::CAST_NONE);
 
             // Wait Cube: A2 slot free (flag 3).
@@ -528,10 +530,12 @@ AICORE void wy_fast_kernel(
             TMOV(g_r_ub, g_ub);
             PipeBarrierVec();
             TCOLEXPAND(g_2d_ub, g_r_ub);
+            PipeBarrierVec();
             // A1 keeps the same A columns but multiplies each one by exp(g_j) *
             // beta_j.
             //   a1_ub = a1_ub * g_weight[None, :]
             TMUL(a1_ub, a1_ub, g_2d_ub);
+            PipeBarrierVec();
             TCVT(a1_ub_half, a1_ub, pto::RoundMode::CAST_NONE);
 
             // Wait Cube: A1 slot free (flag 4).
@@ -653,9 +657,11 @@ AICORE void wy_fast_kernel(
             TCOLEXPAND(beta_2d_ub, beta_r_ub);
 
             TCVT(a1_ub, a1_ub_half, pto::RoundMode::CAST_NONE);
+            PipeBarrierVec();
             // Form the beta-scaled tile that the later U = A2 * V matmul
             // consumes.
             TMUL(a2_ub, a1_ub, beta_2d_ub);
+            PipeBarrierVec();
             TCVT(a2_ub_half, a2_ub, pto::RoundMode::CAST_NONE);
 
             // Wait Cube: A2 slot free (flag 3).
@@ -715,7 +721,9 @@ AICORE void wy_fast_kernel(
             TMOV(g_r_ub, g_ub);
             PipeBarrierVec();
             TCOLEXPAND(g_2d_ub, g_r_ub);
+            PipeBarrierVec();
             TMUL(a1_ub, a1_ub, g_2d_ub);
+            PipeBarrierVec();
             TCVT(a1_ub_half, a1_ub, pto::RoundMode::CAST_NONE);
 
             // Wait Cube: A1 slot free (flag 4).

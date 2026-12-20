@@ -526,6 +526,7 @@ AICORE void chunk_o_kda_kernel(
       } else {
         TEXPANDS(q_ub, 0.0f);
         TEXPANDS(g_ub, 0.0f);
+        PipeBarrierVec();
       }
 
       // ── (A.2) q_eff = Q * exp(g_cs) ──────────────────────────────────
