@@ -360,7 +360,8 @@ class RefKDA:
         g_cs: torch.Tensor,
         chunk_size: int,
         cu_seqlens=None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return_final_state: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Sequential state pass: snapshot S entering each chunk, compute v_corr.
 
         Mirrors GDN's chunk_h.  The state S [K, V] propagates sequentially
@@ -373,10 +374,13 @@ class RefKDA:
             w:    [B, T, HV, K]  from wy_kda
             g_cs: [B, T, HV, K]  within-chunk cumulative gate sum
             chunk_size, cu_seqlens: as in other stages
+            return_final_state: if True, also return post-final-chunk states
+                ``[N_seq, HV, K, V]``.
 
         Returns:
             s_snapshots: [total_chunks, HV, K, V]  S entering each chunk
             v_corr:      [B, T, HV, V]             u - w @ S per position
+            final_state: [N_seq, HV, K, V]         (only if return_final_state)
         """
         B, T, HV, Kd = k.shape
         Vd = u.shape[-1]
@@ -386,8 +390,9 @@ class RefKDA:
         )
         s_snapshots = torch.zeros(n_chunks, HV, Kd, Vd, dtype=self.dtype)
         v_corr_out = torch.zeros(B, T, HV, Vd, dtype=self.dtype)
+        final_states = torch.zeros(len(ranges), HV, Kd, Vd, dtype=self.dtype)
         ci_base = 0
-        for bos, eos in ranges:
+        for seq_idx, (bos, eos) in enumerate(ranges):
             nc = (eos - bos + chunk_size - 1) // chunk_size
             for h in range(HV):
                 S = torch.zeros(Kd, Vd, dtype=self.dtype)
@@ -404,7 +409,10 @@ class RefKDA:
                     v_corr_out[0, s:e, h, :] = v_corr
                     k_rest = kc * torch.exp(g_total.unsqueeze(0) - gc)  # [c_len, K]
                     S = torch.exp(g_total).unsqueeze(-1) * S + k_rest.T @ v_corr
+                final_states[seq_idx, h] = S
             ci_base += nc
+        if return_final_state:
+            return s_snapshots, v_corr_out, final_states
         return s_snapshots, v_corr_out
 
     # ---------------------------------------------------------------------------
@@ -475,7 +483,8 @@ class RefKDA:
         cu_seqlens_list,
         scale: float,
         chunk_size: int = 128,
-    ) -> torch.Tensor:
+        return_final_state: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Complete CPU KDA reference.  Matches naive_chunk_kda exactly.
 
         Args:
@@ -487,9 +496,11 @@ class RefKDA:
             cu_seqlens_list: list[int] | cumulative sequence lengths
             scale:        query scale (typically K**-0.5)
             chunk_size:   must divide every sequence length
+            return_final_state: if True, also return final recurrent state
+                ``[N_seq, HV, K, V]``.
 
         Returns:
-            o: [B, T, HV, V]  self.dtype
+            o: [B, T, HV, V]  self.dtype (or ``(o, final_state)`` if requested)
         """
         B, T, H, Kd = q.shape
         HV = v.shape[2]
@@ -505,6 +516,14 @@ class RefKDA:
         L = self.kkt_kda(kf, g_cs, bf, chunk_size, cu_seqlens_list)
         A_inv = self.inversion_kda(L, chunk_size, cu_seqlens_list)
         u, w = self.wy_kda(kf, vf, g_cs, bf, A_inv, chunk_size, cu_seqlens_list)
+        if return_final_state:
+            s_snapshots, v_corr, final_states = self.chunk_h_kda(
+                kf, u, w, g_cs, chunk_size, cu_seqlens_list, return_final_state=True
+            )
+            o = self.chunk_o_kda(
+                qf, kf, v_corr, s_snapshots, g_cs, chunk_size, cu_seqlens_list
+            )
+            return o, final_states
         s_snapshots, v_corr = self.chunk_h_kda(
             kf, u, w, g_cs, chunk_size, cu_seqlens_list
         )

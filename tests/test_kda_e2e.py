@@ -63,7 +63,8 @@ def pto_pipeline_kda(
     dev: torch.device,
     chunk_size: int = CHUNK,
     tri_inv_func=None,
-) -> torch.Tensor:
+    return_final_state: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """KDA pipeline with all stages on NPU PTO kernels.
 
     Args:
@@ -165,6 +166,11 @@ def pto_pipeline_kda(
         )
     s_snapshots_dev = torch.zeros(n_chunks, HV, Kd, Vd, device=dev, dtype=torch.float16)
     v_corr_dev = torch.zeros(1, T, HV, Vd, device=dev, dtype=torch.float16)
+    fs_dev = (
+        torch.full((N_seq, HV, Kd, Vd), float("nan"), device=dev, dtype=torch.float16)
+        if return_final_state
+        else None
+    )
     run_chunk_h_kda(
         kf_dev,
         w_dev,
@@ -176,6 +182,7 @@ def pto_pipeline_kda(
         chunk_size=chunk_size,
         cu_seqlens=cu_dev,
         batch_size_override=N_seq,
+        final_state_out=fs_dev,
     )
     torch.npu.synchronize()
 
@@ -195,6 +202,8 @@ def pto_pipeline_kda(
         batch_size_override=N_seq,
     )
     torch.npu.synchronize()
+    if return_final_state:
+        return o_dev.cpu(), fs_dev.cpu()
     return o_dev.cpu()
 
 
@@ -213,7 +222,8 @@ def mega_pipeline_kda(
     scale: float,
     dev: torch.device,
     chunk_size: int = CHUNK,
-) -> torch.Tensor:
+    return_final_state: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """KDA pipeline fused into one NPU launch via ``run_mega_kernel_kda``.
 
     Input prep mirrors ``pto_pipeline_kda`` exactly (same GQA expansion + scale), so the
@@ -238,7 +248,7 @@ def mega_pipeline_kda(
     N_seq = len(cu_seqlens_list) - 1 if cu_seqlens_list else 1
     stream = torch.npu.current_stream()._as_parameter_
 
-    o_dev = run_mega_kernel_kda(
+    result = run_mega_kernel_kda(
         qf.to(dev),
         kf.to(dev),
         vf.to(dev),
@@ -248,9 +258,13 @@ def mega_pipeline_kda(
         stream=stream,
         chunk_size=chunk_size,
         batch_size_override=N_seq,
+        return_final_state=return_final_state,
     )
     torch.npu.synchronize()
-    return o_dev.cpu()
+    if return_final_state:
+        o_dev, fs_dev = result
+        return o_dev.cpu(), fs_dev.cpu()
+    return result.cpu()
 
 
 # ---------------------------------------------------------------------------
@@ -258,9 +272,14 @@ def mega_pipeline_kda(
 # ---------------------------------------------------------------------------
 
 TEST_SHAPES: list[tuple] = [
+    # Single-chunk shapes (<= 128) catch returning the entering state S_0 == 0
+    # instead of the post-final-chunk recurrent state S_1.
+    (64, None),
+    (128, None),
     (256, None),
     (512, None),
     (1024, None),
+    ([0, 64, 192], 192),
     ([0, 256, 512], 512),
     ([0, 128, 384, 768], 768),
     ([0, 384, 512], 512),
@@ -300,31 +319,58 @@ def run_one(
     g_log = -torch.rand(1, T, HV, K).to(torch.half) * g_scale
     beta_sig = torch.sigmoid(torch.randn(1, T, HV)).to(torch.half)
 
-    # PTO staged pipeline (all stages on NPU)
-    o_pto = pto_pipeline_kda(
-        q, k, v, g_log, beta_sig, cu_list, scale, dev, chunk_size, tri_inv_func
+    # PTO staged pipeline (all stages on NPU, including final recurrent state)
+    o_pto, fs_pto = pto_pipeline_kda(
+        q, k, v, g_log, beta_sig, cu_list, scale, dev, chunk_size, tri_inv_func,
+        return_final_state=True,
     )
 
-    # Fused mega-kernel pipeline (single NPU launch)
-    o_mega = mega_pipeline_kda(
-        q, k, v, g_log, beta_sig, cu_list, scale, dev, chunk_size
+    # Fused mega-kernel pipeline (single NPU launch, including final state)
+    o_mega, fs_mega = mega_pipeline_kda(
+        q, k, v, g_log, beta_sig, cu_list, scale, dev, chunk_size,
+        return_final_state=True,
     )
 
     # CPU reference pipeline (all stages on CPU, double precision)
     cpu_ref_kda = RefKDA(torch.double)
-    o_cpu = cpu_ref_kda.full_pipeline(
-        q, k, v, g_log, beta_sig, cu_list, scale, chunk_size
+    o_cpu, fs_cpu = cpu_ref_kda.full_pipeline(
+        q, k, v, g_log, beta_sig, cu_list, scale, chunk_size,
+        return_final_state=True,
+    )
+
+    # Also verify the return_final_state=False path (FS=None, output_final_state=0)
+    # returns a single tensor matching o_cpu without dereferencing null FS_handle.
+    o_pto_nofs = pto_pipeline_kda(
+        q, k, v, g_log, beta_sig, cu_list, scale, dev, chunk_size, tri_inv_func,
+        return_final_state=False,
+    )
+    o_mega_nofs = mega_pipeline_kda(
+        q, k, v, g_log, beta_sig, cu_list, scale, dev, chunk_size,
+        return_final_state=False,
     )
 
     e2e_accuracy = NumericalAccuracy(rtol=5e-3, atol=0, ftol=2e-3)
-    ok_pto = e2e_accuracy.stats_ok(o_pto, o_cpu)
-    ok_mega = e2e_accuracy.stats_ok(o_mega, o_cpu)
+    ok_pto = e2e_accuracy.stats_ok(o_pto, o_cpu) and isinstance(o_pto_nofs, torch.Tensor) and e2e_accuracy.stats_ok(o_pto_nofs, o_cpu)
+    ok_mega = e2e_accuracy.stats_ok(o_mega, o_cpu) and isinstance(o_mega_nofs, torch.Tensor) and e2e_accuracy.stats_ok(o_mega_nofs, o_cpu)
     ok_cross_check = e2e_accuracy.stats_ok(o_mega, o_pto)
-    ok = ok_pto and ok_mega and ok_cross_check
+    ok_pto_fs = bool(torch.isfinite(fs_pto).all()) and e2e_accuracy.stats_ok(fs_pto, fs_cpu)
+    ok_mega_fs = bool(torch.isfinite(fs_mega).all()) and e2e_accuracy.stats_ok(fs_mega, fs_cpu)
+    ok_fs_cross = bool(torch.isfinite(fs_mega).all()) and bool(torch.isfinite(fs_pto).all()) and e2e_accuracy.stats_ok(fs_mega, fs_pto)
+    ok = (
+        ok_pto
+        and ok_mega
+        and ok_cross_check
+        and ok_pto_fs
+        and ok_mega_fs
+        and ok_fs_cross
+    )
     label = (
         f"{label}  [staged={'ok' if ok_pto else 'X'} "
         f"mega={'ok' if ok_mega else 'X'} "
-        f"mega~staged={'ok' if ok_cross_check else 'X'}]"
+        f"mega~staged={'ok' if ok_cross_check else 'X'} "
+        f"fs_staged={'ok' if ok_pto_fs else 'X'} "
+        f"fs_mega={'ok' if ok_mega_fs else 'X'} "
+        f"fs_cross={'ok' if ok_fs_cross else 'X'}]"
     )
     return ok, label
 

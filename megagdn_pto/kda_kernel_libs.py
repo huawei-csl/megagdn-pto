@@ -355,6 +355,7 @@ def load_chunk_h_kda(
         void call_kernel(uint32_t block_dim, void *stream,
                          uint8_t *K, uint8_t *W, uint8_t *U, uint8_t *G,
                          uint8_t *S, uint8_t *V_corr,
+                         uint8_t *FS, int64_t output_final_state,
                          uint8_t *workspace, uint8_t *cu_seqlens,
                          int64_t batch_size, int64_t seq_len, int64_t total_tokens,
                          uint32_t num_heads)
@@ -369,7 +370,9 @@ def load_chunk_h_kda(
     lib = ctypes.CDLL(os.path.abspath(lib_path))
     lib.call_kernel.argtypes = (
         [ctypes.c_uint32, ctypes.c_void_p]
-        + [ctypes.c_void_p] * 8   # K, W, U, G, S, V_corr, workspace, cu_seqlens
+        + [ctypes.c_void_p] * 7   # K, W, U, G, S, V_corr, FS
+        + [ctypes.c_int64]        # output_final_state
+        + [ctypes.c_void_p] * 2   # workspace, cu_seqlens
         + [ctypes.c_int64] * 3    # batch_size, seq_len, total_tokens
         + [ctypes.c_uint32]       # num_heads (runtime)
     )
@@ -390,6 +393,7 @@ def run_chunk_h_kda(
     cu_seqlens: torch.Tensor | None = None,
     batch_size_override: int | None = None,
     block_dim: int | None = None,
+    final_state_out: torch.Tensor | None = None,
 ) -> None:
     """Sequential recurrent state pass for KDA.
 
@@ -410,6 +414,9 @@ def run_chunk_h_kda(
         cu_seqlens:      ``int32`` cumulative sequence lengths for packed varlen input.
         batch_size_override: Number of sequences (use with ``cu_seqlens``).
         block_dim:       AI-Core count; auto-detected if ``None``.
+        final_state_out: Optional contiguous ``[N_seq, HV, K, V]`` or
+                         ``[N_seq * HV, K, V]`` float16 buffer to receive
+                         post-final-chunk recurrent states.
     """
     assert k.dtype == torch.float16
     assert w.dtype == torch.float16
@@ -434,13 +441,34 @@ def run_chunk_h_kda(
     ws = torch.zeros(bd * 5, K, K, device=k.device, dtype=torch.float16)
     cu32 = _ensure_int32(cu_seqlens)
 
+    if final_state_out is None:
+        final_state_buf = None
+        output_final_state = 0
+    else:
+        assert final_state_out.dtype == torch.float16
+        assert final_state_out.device == k.device, (
+            f"final_state_out on {final_state_out.device}, expected {k.device}"
+        )
+        if not final_state_out.is_contiguous():
+            raise ValueError("final_state_out must be contiguous")
+        V = u.shape[3]
+        if final_state_out.shape not in ((batch, HV, K, V), (batch * HV, K, V)):
+            raise ValueError(
+                "final_state_out must have shape "
+                f"({batch}, {HV}, {K}, {V}) or ({batch * HV}, {K}, {V})"
+            )
+        final_state_buf = final_state_out
+        output_final_state = 1
+
     torch.npu.synchronize()
 
     lib = load_chunk_h_kda(HV, K, chunk_size)
     lib.call_kernel(
         bd, stream,
         _vp(k_t), _vp(w.contiguous()), _vp(u), _vp(g_cs_t),
-        _vp(s_snapshots_out), _vp(v_corr_out), _vp(ws), _vp(cu32),
+        _vp(s_snapshots_out), _vp(v_corr_out),
+        _vp(final_state_buf), output_final_state,
+        _vp(ws), _vp(cu32),
         batch, T, T, HV,
     )
 

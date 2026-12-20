@@ -231,6 +231,8 @@ template <int32_t HiddenSize, int32_t ChunkSize>
 AICORE void chunk_h_kda_kernel(__gm__ half *K_handle, __gm__ half *W_handle,
                                __gm__ half *U_handle, __gm__ float *G_handle,
                                __gm__ half *S_handle, __gm__ half *V_handle,
+                               __gm__ half *FS_handle,
+                               int64_t output_final_state,
                                __gm__ half *workspace_handle,
                                __gm__ int32_t *cu_seqlens, int64_t batch_size,
                                int64_t seq_len, int64_t total_tokens,
@@ -823,13 +825,40 @@ AICORE void chunk_h_kda_kernel(__gm__ half *K_handle, __gm__ half *W_handle,
 #endif
       }
     }
+
+    if (output_final_state != 0) {
+      static_assert(HiddenSize == ChunkSize,
+                    "chunk_h_kda assumes HiddenSize == ChunkSize for state row split");
+      PipeBarrierVec();
+      TCVT(s_ub_half, s_ub, pto::RoundMode::CAST_NONE);
+      set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+      wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+      int64_t fs_offset = (seq_idx * H + head) * static_cast<int64_t>(KV);
+      {
+        GmShape2D fs_shape(HalfC, V_DIM);
+        GmStride2D fs_stride(V_DIM);
+        GmTensor2D<half> fs_global(
+            FS_handle + fs_offset + static_cast<int64_t>(vid) * HalfC * V_DIM,
+            fs_shape, fs_stride);
+        DynVecTile<half, HalfC, V_DIM> fs_store(HalfC, V_DIM);
+        TASSIGN(fs_store, S_UB_HALF);
+        TSTORE(fs_global, fs_store);
+      }
+      set_flag(PIPE_MTE3, PIPE_S, EVENT_ID0);
+      wait_flag(PIPE_MTE3, PIPE_S, EVENT_ID0);
+      // Finish the final-state DMA before the next work item rewrites
+      // S_UB_HALF.
+      set_flag(PIPE_MTE3, PIPE_V, EVENT_ID0);
+      wait_flag(PIPE_MTE3, PIPE_V, EVENT_ID0);
+    }
   }
 #endif
 }
 
 extern "C" __global__ AICORE void launch_chunk_h_kda(
     __gm__ uint8_t *K, __gm__ uint8_t *W, __gm__ uint8_t *U, __gm__ uint8_t *G,
-    __gm__ uint8_t *S, __gm__ uint8_t *V_corr, __gm__ uint8_t *workspace,
+    __gm__ uint8_t *S, __gm__ uint8_t *V_corr, __gm__ uint8_t *FS,
+    int64_t output_final_state, __gm__ uint8_t *workspace,
     __gm__ uint8_t *cu_seqlens, int64_t batch_size, int64_t seq_len,
     int64_t total_tokens, int32_t num_heads, uint64_t ffts_addr) {
   chunk_h_kda_kernel<GDN_D, GDN_C>(
@@ -837,6 +866,7 @@ extern "C" __global__ AICORE void launch_chunk_h_kda(
       reinterpret_cast<__gm__ half *>(U), reinterpret_cast<__gm__ float *>(G),
       reinterpret_cast<__gm__ half *>(S),
       reinterpret_cast<__gm__ half *>(V_corr),
+      reinterpret_cast<__gm__ half *>(FS), output_final_state,
       reinterpret_cast<__gm__ half *>(workspace),
       reinterpret_cast<__gm__ int32_t *>(cu_seqlens), batch_size, seq_len,
       total_tokens, num_heads, ffts_addr);
@@ -844,7 +874,8 @@ extern "C" __global__ AICORE void launch_chunk_h_kda(
 
 extern "C" void call_kernel(uint32_t block_dim, void *stream, uint8_t *K,
                             uint8_t *W, uint8_t *U, uint8_t *G, uint8_t *S,
-                            uint8_t *V_corr, uint8_t *workspace,
+                            uint8_t *V_corr, uint8_t *FS,
+                            int64_t output_final_state, uint8_t *workspace,
                             uint8_t *cu_seqlens, int64_t batch_size,
                             int64_t seq_len, int64_t total_tokens,
                             uint32_t num_heads) {
@@ -852,6 +883,7 @@ extern "C" void call_kernel(uint32_t block_dim, void *stream, uint8_t *K,
   uint64_t fftsAddr{0};
   rtGetC2cCtrlAddr(&fftsAddr, &fftsLen);
   launch_chunk_h_kda<<<block_dim, nullptr, stream>>>(
-      K, W, U, G, S, V_corr, workspace, cu_seqlens, batch_size, seq_len,
-      total_tokens, static_cast<int32_t>(num_heads), fftsAddr);
+      K, W, U, G, S, V_corr, FS, output_final_state, workspace, cu_seqlens,
+      batch_size, seq_len, total_tokens, static_cast<int32_t>(num_heads),
+      fftsAddr);
 }

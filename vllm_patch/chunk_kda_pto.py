@@ -83,22 +83,24 @@ def chunk_kda_pto(
     g_w = g.to(torch.float16)
     beta_w = beta.to(torch.float16)
 
-    o, final_state = run_mega_kernel_kda(
+    result = run_mega_kernel_kda(
         q_w, k_w, v_w, g_w, beta_w, cu32,
         stream=stream,
         chunk_size=C_PTO,
         batch_size_override=N_seq,
-        return_final_state=True,
+        return_final_state=output_final_state,
     )
 
-    o = o.to(q.dtype)
     if output_final_state:
-        # vllm expects [N_seq, HV, K, V]; _extract_final_states already returns
-        # that. Match the cache dtype (fp32 recurrent state) — aclnnIndexPutImpl
-        # cannot cast on write-back.
+        o, final_state = result
+        o = o.to(q.dtype)
+        # vllm expects [N_seq, HV, K, V]; run_mega_kernel_kda writes the
+        # post-final-chunk recurrent state directly to that shape. Match the
+        # cache dtype (fp32 recurrent state) — aclnnIndexPutImpl cannot cast
+        # on write-back.
         state_dtype = initial_state.dtype if initial_state is not None else torch.float32
         return o, final_state.to(state_dtype).contiguous()
-    return o, None
+    return result.to(q.dtype), None
 
 
 def bind_triton(_triton_impl):

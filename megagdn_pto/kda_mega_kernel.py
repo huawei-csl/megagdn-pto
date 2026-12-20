@@ -50,33 +50,14 @@ def _load_mega_kernel_kda(
     lib = ctypes.CDLL(os.path.abspath(lib_path))
     lib.call_kernel.argtypes = (
         [ctypes.c_uint32, ctypes.c_void_p]
-        + [ctypes.c_void_p] * 24
+        + [ctypes.c_void_p] * 19  # inputs .. s, v_corr, fs
+        + [ctypes.c_int64]        # output_final_state
+        + [ctypes.c_void_p] * 6   # workspaces
         + [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
            ctypes.c_uint32, ctypes.c_uint32]  # ..., num_matrices, num_heads
     )
     lib.call_kernel.restype = None
     return lib
-
-
-def _extract_final_states(
-    s: torch.Tensor,
-    cu_seqlens: torch.Tensor,
-    C: int,
-) -> torch.Tensor:
-    """Extract the per-sequence final recurrent state from chunk snapshots.
-
-    Args:
-        s:          ``[tc, HV, K, V]`` fp16 — one snapshot per chunk (end-of-chunk state).
-        cu_seqlens: ``[N_seq+1]`` int32.
-        C:          chunk size.
-
-    Returns:
-        ``[N_seq, HV, K, V]`` fp16.
-    """
-    seq_lens = cu_seqlens[1:] - cu_seqlens[:-1]          # [N_seq]
-    chunks_per_seq = (seq_lens.long() + C - 1) // C       # ceil div
-    last_chunk_idx = chunks_per_seq.cumsum(0) - 1         # 0-indexed last chunk per seq
-    return s[last_chunk_idx]                              # [N_seq, HV, K, V]
 
 
 def run_mega_kernel_kda(
@@ -155,6 +136,12 @@ def run_mega_kernel_kda(
     w       = torch.zeros(1, T, HV, K, device=dev, dtype=torch.float16)
     s       = torch.zeros(tc, HV, K, V, device=dev, dtype=torch.float16)
     v_corr  = torch.zeros(1, T, HV, V, device=dev, dtype=torch.float16)
+    fs      = (
+        torch.zeros(N_seq, HV, K, V, device=dev, dtype=torch.float16)
+        if return_final_state
+        else None
+    )
+    output_final_state = 1 if return_final_state else 0
     o_out   = torch.zeros(1, T, HV, V, device=dev, dtype=torch.float16)
 
     # Per-AI-core workspaces (shapes match the staged run_*_kda allocations).
@@ -178,10 +165,11 @@ def run_mega_kernel_kda(
         _vp(o_out),
         _vp(g_sum), _vp(g_cs_hm), _vp(L), _vp(A_inv),
         _vp(u), _vp(w), _vp(s), _vp(v_corr),
+        _vp(fs), output_final_state,
         _vp(kkt_ws_in), _vp(kkt_ws_out), _vp(wy_ws_a2), _vp(wy_ws_keff),
         _vp(h_ws), _vp(o_ws),
         N_seq, T, T, num_matrices, HV,
     )
     if return_final_state:
-        return o_out, _extract_final_states(s, cu_seqlens, C)
+        return o_out, fs
     return o_out
