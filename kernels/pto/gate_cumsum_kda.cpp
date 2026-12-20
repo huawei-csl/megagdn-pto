@@ -208,8 +208,11 @@ AICORE void gate_cumsum_kda_kernel(__gm__ half *g_ptr, __gm__ float *g_sum_ptr,
         for (int32_t i = 1; i < valid; ++i) {
           UbND<float, 1, CTC> g_row_i;
           TASSIGN(g_row_i, GUbAddr + i * RowBytes);
+          // Mirror chunk_cumsum.cpp:78-120: under the fused mega-kernel on
+          // A2/A3, PipeBarrierVec() does not enforce the Vec->Scalar issuer
+          // edge on acc_ub, causing non-deterministic corruption of later rows.
           TADD(acc_ub, acc_ub, g_row_i);
-          PipeBarrierVec();
+          PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID2, EVENT_ID2);
 
           UbND<float, 1, CTC> s_row_i;
           TASSIGN(s_row_i, SUbAddr + i * RowBytes);
@@ -299,8 +302,10 @@ AICORE void gate_cumsum_kda_kernel(__gm__ half *g_ptr, __gm__ float *g_sum_ptr,
             for (int32_t i = 1; i < valid; ++i) {
               UbND<float, 1, CTC> g_row_i;
               TASSIGN(g_row_i, GUbAddr + i * RowBytes);
+              // Mirror chunk_cumsum.cpp:78-120: enforce Vec->Scalar ordering
+              // on acc_ub under the fused mega-kernel on A2/A3.
               TADD(acc_ub, acc_ub, g_row_i);
-              PipeBarrierVec();
+              PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID2, EVENT_ID2);
 
               UbND<float, 1, CTC> s_row_i;
               TASSIGN(s_row_i, SUbAddr + i * RowBytes);

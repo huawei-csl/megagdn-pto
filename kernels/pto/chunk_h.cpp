@@ -611,6 +611,7 @@ AICORE void chunk_h_kernel(
     } else {
       // Start each sequence/head recurrence from S_0 = 0.
       TEXPANDS(s_ub, 0.0f);
+      PipeBarrierVec();
       TCVT(s_ub_half, s_ub, pto::RoundMode::CAST_NONE);
     }
     set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
@@ -674,7 +675,9 @@ AICORE void chunk_h_kernel(
       // a zero tile so later full-width vector math and workspace stores still
       // observe proper padding semantics.
       TEXPANDS(k_ub, 0.0f);
+      PipeBarrierVec();
       TCVT(k_ub_half, k_ub, pto::RoundMode::CAST_NONE);
+      PipeBarrierVec();
     }
 
     {
@@ -724,6 +727,7 @@ AICORE void chunk_h_kernel(
         // explicitly zero-padded so the remainder of the recurrence logic can
         // run in full-tile form without special-casing every later step.
         TEXPANDS(u_ub, 0.0f);
+        PipeBarrierVec();
         TCVT(u_ub_half, u_ub, pto::RoundMode::CAST_NONE);
       }
 
@@ -744,6 +748,7 @@ AICORE void chunk_h_kernel(
       TSUB(coeff_ub, zero_ub, coeff_ub);
       PipeBarrierVec();
       TEXP(coeff_ub, coeff_ub);
+      PipeBarrierVec();
 
       TEXP(g_ub, g_ub);
 
@@ -784,10 +789,12 @@ AICORE void chunk_h_kernel(
       set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
       wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
       TCVT(ws_ub, u_ub_half, pto::RoundMode::CAST_NONE);
+      PipeBarrierVec();
       // v_i_new = U_i - W_i @ S_i.
       // In PyTorch notation:
       //   u_ub = u_ub - ws_ub
       TSUB(u_ub, u_ub, ws_ub);
+      PipeBarrierVec();
       TCVT(u_ub_half, u_ub, pto::RoundMode::CAST_NONE);
       TCVT(k_ub_half, k_ub, pto::RoundMode::CAST_NONE);
 
@@ -863,6 +870,7 @@ AICORE void chunk_h_kernel(
           // chunk may have no rows in this stripe even though the other stripe
           // is still active.
           TEXPANDS(k_ub, 0.0f);
+          PipeBarrierVec();
           TCVT(k_ub_half, k_ub, pto::RoundMode::CAST_NONE);
         }
 
@@ -907,6 +915,7 @@ AICORE void chunk_h_kernel(
       // Torch-like:
       //   s_ub = s_ub + kv_ub
       TADD(s_ub, s_ub, kv_ub);
+      PipeBarrierVec();
       TCVT(s_ub_half, s_ub, pto::RoundMode::CAST_NONE);
 
       if (ci + 1 < static_cast<int32_t>(num_chunks)) {

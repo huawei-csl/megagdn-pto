@@ -439,8 +439,10 @@ AICORE void wy_kda_kernel(__gm__ half *K_handle, __gm__ half *V_handle,
               PipeBarrierVec();
               // Replicate beta_j across rows: beta_2d[i,j] = beta[j].
               TCOLEXPAND(beta_2d_ub, beta_r_ub);
+              PipeBarrierVec();
               // A2 = INV * beta_2d (column-scale).
               TMUL(a2_ub, inv_ub, beta_2d_ub);
+              PipeBarrierVec();
               TCVT(a2_ub_half, a2_ub, pto::RoundMode::CAST_NONE);
             }
 
@@ -657,7 +659,9 @@ AICORE void wy_kda_kernel(__gm__ half *K_handle, __gm__ half *V_handle,
               TCVT(inv_ub, a_stg_cvt, pto::RoundMode::CAST_NONE);
               PipeBarrierVec();
               TCOLEXPAND(beta_2d_ub, beta_r_ub);
+              PipeBarrierVec();
               TMUL(a2_ub, inv_ub, beta_2d_ub);
+              PipeBarrierVec();
               TCVT(a2_ub_half, a2_ub, pto::RoundMode::CAST_NONE);
             }
 
