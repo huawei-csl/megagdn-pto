@@ -201,6 +201,8 @@ extern "C" __global__ AICORE void launch_mega_kernel_kda(
     __gm__ uint8_t* w_ptr,        // [1, T, HV, K] fp16
     __gm__ uint8_t* s_ptr,        // [tc, HV, K, V] fp16
     __gm__ uint8_t* v_corr_ptr,   // [1, T, HV, V] fp16
+    __gm__ uint8_t* fs_ptr,       // [N_seq, HV, K, V] fp16 (nullable)
+    int64_t output_final_state,
     // ── per-core workspaces ─────────────────────────────────────────
     __gm__ uint8_t* kkt_ws_in_ptr,  // [bd*2, 2C, K] fp32 (stages exp(±g_cs))
     __gm__ uint8_t*
@@ -298,7 +300,7 @@ extern "C" __global__ AICORE void launch_mega_kernel_kda(
 
   SyncAllMegaKernel<false>();
 
-  // ── Stage 6: chunk_h (state snapshots + v_corr) ──────────────────
+  // ── Stage 6: chunk_h (state snapshots + v_corr + optional final state)
   mk_h::chunk_h_kda_kernel<KD, C>(
       reinterpret_cast<__gm__ half*>(k_hm_ptr),
       reinterpret_cast<__gm__ half*>(w_ptr),
@@ -306,6 +308,7 @@ extern "C" __global__ AICORE void launch_mega_kernel_kda(
       reinterpret_cast<__gm__ float*>(g_cs_hm_ptr),
       reinterpret_cast<__gm__ half*>(s_ptr),
       reinterpret_cast<__gm__ half*>(v_corr_ptr),
+      reinterpret_cast<__gm__ half*>(fs_ptr), output_final_state,
       reinterpret_cast<__gm__ half*>(h_ws_ptr),
       reinterpret_cast<__gm__ int32_t*>(cu_seqlens_ptr), batch_size, seq_len,
       total_tokens, HV, ffts_addr);
@@ -336,16 +339,18 @@ extern "C" void call_kernel(
     uint8_t* g_in, uint8_t* beta_hm, uint8_t* mask_strict, uint8_t* mask_incl,
     uint8_t* minus_id, uint8_t* cu_seqlens, uint8_t* o, uint8_t* g_sum,
     uint8_t* g_cs_hm, uint8_t* L, uint8_t* A_inv, uint8_t* u, uint8_t* w,
-    uint8_t* s, uint8_t* v_corr, uint8_t* kkt_ws_in, uint8_t* kkt_ws_out,
-    uint8_t* wy_ws_a2, uint8_t* wy_ws_keff, uint8_t* h_ws, uint8_t* o_ws,
-    int64_t batch_size, int64_t seq_len, int64_t total_tokens,
-    uint32_t num_matrices, uint32_t num_heads) {
+    uint8_t* s, uint8_t* v_corr, uint8_t* fs, int64_t output_final_state,
+    uint8_t* kkt_ws_in, uint8_t* kkt_ws_out, uint8_t* wy_ws_a2,
+    uint8_t* wy_ws_keff, uint8_t* h_ws, uint8_t* o_ws, int64_t batch_size,
+    int64_t seq_len, int64_t total_tokens, uint32_t num_matrices,
+    uint32_t num_heads) {
   uint32_t fftsLen{0};
   uint64_t fftsAddr{0};
   rtGetC2cCtrlAddr(&fftsAddr, &fftsLen);
   launch_mega_kernel_kda<<<block_dim, nullptr, stream>>>(
       q_hm, k_hm, v, g_in, beta_hm, mask_strict, mask_incl, minus_id,
-      cu_seqlens, o, g_sum, g_cs_hm, L, A_inv, u, w, s, v_corr, kkt_ws_in,
-      kkt_ws_out, wy_ws_a2, wy_ws_keff, h_ws, o_ws, batch_size, seq_len,
-      total_tokens, num_matrices, static_cast<int32_t>(num_heads), fftsAddr);
+      cu_seqlens, o, g_sum, g_cs_hm, L, A_inv, u, w, s, v_corr, fs,
+      output_final_state, kkt_ws_in, kkt_ws_out, wy_ws_a2, wy_ws_keff, h_ws,
+      o_ws, batch_size, seq_len, total_tokens, num_matrices,
+      static_cast<int32_t>(num_heads), fftsAddr);
 }
