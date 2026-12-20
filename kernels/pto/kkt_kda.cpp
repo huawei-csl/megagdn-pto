@@ -322,6 +322,35 @@ AICORE void kkt_kda_kernel(__gm__ half *k_ptr, __gm__ float *g_cs_ptr,
       UbDN<float, HalfChunkF, 1, DYNAMIC, DYNAMIC> beta_col(my_rows, 1);
       TASSIGN(beta_col, BETA_ADDR);
 
+      // Zero my rows of L_out [my_rows, ChunkSize] before the column loop when
+      // any upper-triangle columns [col_end, ChunkSize) will be skipped, so
+      // callers allocating L_out with torch.empty never leak NaNs into
+      // tri_inverse (mirrors chunk_o_kda.cpp:574-592).
+      if (col_end < ChunkSize) {
+        static_assert(ChunkSize % 16 == 0,
+                      "ChunkSize must be 16-element aligned for half RowMajor tiles");
+        static_assert(ChunkSize * sizeof(half) <= KTC * sizeof(float),
+                      "Zero-fill staging tile must fit in DIFF_ADDR.");
+        UbND<half, HalfChunk, ChunkSize, DYNAMIC, DYNAMIC> zero_ub(my_rows,
+                                                                   ChunkSize);
+        TASSIGN(zero_ub, DIFF_ADDR);
+        TEXPANDS(zero_ub, static_cast<half>(0.0f));
+        PipeBarrierVec();
+        set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+        wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+        int64_t l_row_off =
+            my_first * static_cast<int64_t>(NumHeads) * ChunkSize +
+            static_cast<int64_t>(head_idx) * ChunkSize;
+        GmShapeDyn gs;
+        gs.shape[3] = my_rows;
+        gs.shape[4] = ChunkSize;
+        Stride<1, 1, 1, DYNAMIC, 1> l_stride(NumHeads * ChunkSize);
+        GmHalfOut l_gm(L_out_ptr + l_row_off, gs, l_stride);
+        TSTORE(l_gm, zero_ub);
+        set_flag(PIPE_MTE3, PIPE_V, EVENT_ID0);
+        wait_flag(PIPE_MTE3, PIPE_V, EVENT_ID0);
+      }
+
       // ── Column loop ──────────────────────────────────────────────────
       for (int32_t c = 0; c < col_end; ++c) {
         // Load column c's g_cs (fp32) and k (fp16 -> fp32) — [1, K].

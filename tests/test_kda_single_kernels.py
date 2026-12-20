@@ -221,7 +221,9 @@ def test_kkt(tc: TestCase, H: int, dev=None) -> bool:
 
     g_cs = tc.ref_kda.gate_cumsum(g_log, CHUNK, tc.cu_seqlens_list)
 
-    L_npu = torch.zeros(1, tc.T, H, CHUNK, device=dev, dtype=torch.float16)
+    # Fill with NaN (not zeros) so any unwritten upper-triangle columns in
+    # L_out [col_end, CHUNK) fail the accuracy check immediately.
+    L_npu = torch.full((1, tc.T, H, CHUNK), float("nan"), device=dev, dtype=torch.float16)
     cu = (
         torch.tensor(tc.cu_seqlens_list, dtype=torch.int32, device=dev)
         if tc.cu_seqlens_list
@@ -243,8 +245,13 @@ def test_kkt(tc: TestCase, H: int, dev=None) -> bool:
     )
     torch.npu.synchronize()
 
+    L_cpu = L_npu.cpu()
+    if not torch.isfinite(L_cpu).all():
+        print("ERROR: kkt_kda output contains non-finite values (unwritten upper-tri?)")
+        return False
+
     ref = tc.ref_kda.kkt_kda(k.float(), g_cs, beta_sig, CHUNK, tc.cu_seqlens_list)
-    return ACCURACY.stats_ok(L_npu.cpu(), ref)
+    return ACCURACY.stats_ok(L_cpu, ref)
 
 
 def test_inv(tc: TestCase, H: int, dev=None) -> bool:
