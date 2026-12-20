@@ -320,6 +320,12 @@ AICORE void cumsum_kernel(__gm__ float *g_ptr, __gm__ float *g_sum_ptr,
         PipeBarrierVec();
       }
 
+      // V -> MTE2 WAR on GUbAddr: ensure Vec reads of UB[GUbAddr] (including
+      // row 0 when valid == 1, where the i = 1..valid-1 loop and its V->S
+      // sync do not execute) complete before the next chunk's TLOAD.
+      set_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
+      wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
+
       // Zero-fill rows beyond valid (tail padding for downstream kernels)
       // TEXPANDS(tile, scalar): Fill entire tile with a scalar value.
       // Equivalent to: tile[:] = scalar  (like torch.full_like(tile, scalar))
@@ -424,6 +430,12 @@ AICORE void cumsum_kernel(__gm__ float *g_ptr, __gm__ float *g_sum_ptr,
             TMOV(s_row_i, acc_ub);
             PipeBarrierVec();
           }
+
+          // V -> MTE2 WAR on GUbAddr: ensure Vec reads of UB[GUbAddr]
+          // (including row 0 when valid == 1) complete before the next chunk's
+          // TLOAD.
+          set_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
+          wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
 
           // Zero-fill padding rows
           TEXPANDS(acc_ub, 0.0f);

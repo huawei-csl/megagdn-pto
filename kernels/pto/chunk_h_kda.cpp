@@ -676,6 +676,10 @@ AICORE void chunk_h_kda_kernel(__gm__ half *K_handle, __gm__ half *W_handle,
       wait_intra_block(PIPE_MTE3, 0);
       pipe_barrier(PIPE_ALL);
 #endif
+      // V -> MTE2 WAR on U_UB_HALF: ensure TCVT(u_ub, u_stg_cvt) finished
+      // reading U_UB_HALF before TLOAD overwrites it with WS.
+      set_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
+      wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
       {
         GmShape2D ws_shape(HalfC, V_DIM);
         GmStride2D ws_stride(V_DIM);
@@ -822,6 +826,11 @@ AICORE void chunk_h_kda_kernel(__gm__ half *K_handle, __gm__ half *W_handle,
         set_intra_block(PIPE_MTE3, 3);
 #endif
       }
+      // V -> MTE2 WAR on aliased GCS_UB / KV_FP32_UB (and GTOTAL_UB): ensure
+      // TADD(s_ub, s_ub, kv_ub) finished reading KV_FP32_UB before the next
+      // chunk or work item's TLOAD overwrites GCS_UB.
+      set_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
+      wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
     }
   }
 #endif

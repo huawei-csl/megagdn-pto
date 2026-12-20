@@ -770,6 +770,10 @@ AICORE void chunk_h_kernel(
       wait_intra_block(PIPE_MTE3, 0);
       pipe_barrier(PIPE_ALL);
 #endif
+      // V -> MTE2 WAR on U_UB_HALF: ensure TCVT(u_ub, u_ub_half) finished
+      // reading U_UB_HALF before TLOAD overwrites it with WS.
+      set_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
+      wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID0);
       {
         GmShape2D ws_shape(HalfC, D);
         GmStride2D ws_stride(D);
