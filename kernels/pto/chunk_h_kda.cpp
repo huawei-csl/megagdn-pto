@@ -151,19 +151,19 @@ AICORE PTO_INLINE void gemm_v0(
       wait_flag(PIPE_M, PIPE_MTE1, war_event_id);
 
       if constexpr (!transpose_A) {
-        pto::TEXTRACT(l0a, A, 0, kL0Idx * K_tail);
+        pto::TEXTRACT(l0a, A, 0, kL0Idx * kL0Size);
       } else {
         TileMatL1ZN<T1, M, K, validM, validK> A_t;
         pto::TRESHAPE(A_t, A);
-        pto::TEXTRACT(l0a, A_t, 0, kL0Idx * K_tail);
+        pto::TEXTRACT(l0a, A_t, 0, kL0Idx * kL0Size);
       }
 
       if constexpr (!transpose_B) {
-        pto::TEXTRACT(l0b, B, kL0Idx * K_tail, 0);
+        pto::TEXTRACT(l0b, B, kL0Idx * kL0Size, 0);
       } else {
         TileMatL1ZN<T1, K, N, validK, validN> B_t;
         pto::TRESHAPE(B_t, B);
-        pto::TEXTRACT(l0b, B_t, kL0Idx * K_tail, 0);
+        pto::TEXTRACT(l0b, B_t, kL0Idx * kL0Size, 0);
       }
 
       set_flag(PIPE_MTE1, PIPE_M, war_event_id);

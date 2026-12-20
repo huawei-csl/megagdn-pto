@@ -21,6 +21,10 @@ class NumericalAccuracy:
         actual_fp64 = actual.double()
         expected_fp64 = expected.double()
 
+        if not torch.isfinite(actual_fp64).all():
+            print("ERROR: non-finite values (NaN/Inf) detected in actual tensor")
+            return False
+
         diff = (actual_fp64 - expected_fp64).abs()
         frob_rel_error = torch.sqrt(torch.sum(diff**2) / torch.sum(expected_fp64**2))
         rel_err_bound = self.atol + adjusted_rtol * expected_fp64.abs()
