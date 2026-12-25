@@ -20,6 +20,7 @@ import os
 from functools import lru_cache
 
 import torch
+from megagdn_pto.resource import resource_limited,current_budget,dispatch
 
 from megagdn_pto.compile import (
     BLOCK_DIM,
@@ -160,6 +161,7 @@ def load_chunk_cumsum(chunk_size: int = 128) -> ctypes.CDLL:
     return lib
 
 
+@resource_limited
 def run_chunk_cumsum(
     g: torch.Tensor,
     g_sum: torch.Tensor,
@@ -175,13 +177,13 @@ def run_chunk_cumsum(
     """
     H = g.shape[2]
     _check_supported_heads(H)
-    bd = block_dim or BLOCK_DIM
+    bd = current_budget(block_dim).blocks
     batch = g.shape[0] if batch_size_override is None else batch_size_override
     T = g.shape[1]
     cu32 = _ensure_int32(cu_seqlens)
     lib = load_chunk_cumsum(chunk_size)
     stream = torch.npu.current_stream()._as_parameter_
-    lib.call_kernel(bd, stream, _vp(g), _vp(g_sum), _vp(cu32), batch, T, H)
+    dispatch(lib.call_kernel,bd, stream, _vp(g), _vp(g_sum), _vp(cu32), batch, T, H)
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +209,7 @@ def load_scaled_dot_kkt(
     return lib
 
 
+@resource_limited
 def run_scaled_dot_kkt(
     k: torch.Tensor,
     beta: torch.Tensor,
@@ -229,14 +232,14 @@ def run_scaled_dot_kkt(
     H = beta.shape[2]
     kh = key_heads if key_heads is not None else k.shape[2]
     _check_supported_heads(H, kh)
-    bd = block_dim or BLOCK_DIM
+    bd = current_budget(block_dim).blocks
     batch = k.shape[0] if batch_size_override is None else batch_size_override
     cu32 = _ensure_int32(cu_seqlens)
     T = g_sum.shape[1]
     ws = torch.zeros(bd * 2, chunk_size, chunk_size, device=k.device, dtype=torch.float16)
     lib = load_scaled_dot_kkt(k.shape[3], chunk_size)
     stream = torch.npu.current_stream()._as_parameter_
-    lib.call_kernel(
+    dispatch(lib.call_kernel,
         bd, stream,
         _vp(k), _vp(beta_t), _vp(g_t), _vp(mask), _vp(ws), _vp(A_out), _vp(cu32),
         batch, k.shape[1], T, H, kh,
@@ -266,6 +269,7 @@ def load_wy_fast(
     return lib
 
 
+@resource_limited
 def run_wy_fast(
     k: torch.Tensor,
     v: torch.Tensor,
@@ -290,7 +294,7 @@ def run_wy_fast(
     H = v.shape[2]
     kh = key_heads if key_heads is not None else k.shape[2]
     _check_supported_heads(H, kh)
-    bd = block_dim or BLOCK_DIM
+    bd = current_budget(block_dim).blocks
     batch = k.shape[0] if batch_size_override is None else batch_size_override
     cu32 = _ensure_int32(cu_seqlens)
     T = g_sum.shape[1]
@@ -298,7 +302,7 @@ def run_wy_fast(
     ws_a2 = torch.zeros_like(ws_a1)
     lib = load_wy_fast(k.shape[3], chunk_size)
     stream = torch.npu.current_stream()._as_parameter_
-    lib.call_kernel(
+    dispatch(lib.call_kernel,
         bd, stream,
         _vp(k), _vp(v), _vp(beta_t), _vp(g_t), _vp(A),
         _vp(ws_a1), _vp(ws_a2), _vp(w_out), _vp(u_out), _vp(cu32),
@@ -331,6 +335,7 @@ def load_chunk_h(
     return lib
 
 
+@resource_limited
 def run_chunk_h(
     k: torch.Tensor,
     w: torch.Tensor,
@@ -358,7 +363,7 @@ def run_chunk_h(
     D = k.shape[3]
     kh = key_heads if key_heads is not None else k.shape[2]
     _check_supported_heads(H, kh)
-    bd = block_dim or BLOCK_DIM
+    bd = current_budget(block_dim).blocks
     batch = k.shape[0] if batch_size_override is None else batch_size_override
     cu32 = _ensure_int32(cu_seqlens)
     T = g_sum.shape[1]
@@ -394,7 +399,7 @@ def run_chunk_h(
         has_initial_state = 1
     lib = load_chunk_h(D, chunk_size)
     stream = torch.npu.current_stream()._as_parameter_
-    lib.call_kernel(
+    dispatch(lib.call_kernel,
         bd, stream,
         _vp(k), _vp(w), _vp(u), _vp(g_t),
         _vp(s_out), _vp(v_new_out), _vp(final_state_buf),
@@ -426,6 +431,7 @@ def load_chunk_o(
     return lib
 
 
+@resource_limited
 def run_chunk_o(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -450,7 +456,7 @@ def run_chunk_o(
     D = q.shape[3]
     kh = key_heads if key_heads is not None else q.shape[2]
     _check_supported_heads(H, kh)
-    bd = block_dim or BLOCK_DIM
+    bd = current_budget(block_dim).blocks
     batch = q.shape[0] if batch_size_override is None else batch_size_override
     cu32 = _ensure_int32(cu_seqlens)
     T = g_sum.shape[1]
@@ -459,7 +465,7 @@ def run_chunk_o(
     ws_gated = torch.zeros(bd, chunk_size, chunk_size, device=q.device, dtype=torch.float16)
     lib = load_chunk_o(D, chunk_size)
     stream = torch.npu.current_stream()._as_parameter_
-    lib.call_kernel(
+    dispatch(lib.call_kernel,
         bd, stream,
         _vp(q), _vp(k), _vp(v_new), _vp(s), _vp(g_t), _vp(mask),
         _vp(ws_qk), _vp(ws_qs), _vp(ws_gated), _vp(o_out), _vp(cu32),

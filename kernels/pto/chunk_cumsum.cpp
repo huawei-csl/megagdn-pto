@@ -294,12 +294,12 @@ AICORE void cumsum_kernel(__gm__ float *g_ptr, __gm__ float *g_sum_ptr,
       TASSIGN(g_row_0, GUbAddr);
       // TMOV(dst, src): Element-wise copy, like dst = src.clone() in UB.
       TMOV(acc_ub, g_row_0);
-      PipeBarrierVec();
+      PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
 
       UbND<float, 1, HTC> s_row_0;
       TASSIGN(s_row_0, SUbAddr);
       TMOV(s_row_0, acc_ub);
-      PipeBarrierVec();
+      PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
 
       // Rows 1..valid-1:  acc[h] += g[i,h];  g_sum[i,h] = acc[h]
       for (int32_t i = 1; i < valid; ++i) {
@@ -317,19 +317,19 @@ AICORE void cumsum_kernel(__gm__ float *g_ptr, __gm__ float *g_sum_ptr,
         UbND<float, 1, HTC> s_row_i;
         TASSIGN(s_row_i, SUbAddr + i * RowBytes);
         TMOV(s_row_i, acc_ub);
-        PipeBarrierVec();
+        PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
       }
 
       // Zero-fill rows beyond valid (tail padding for downstream kernels)
       // TEXPANDS(tile, scalar): Fill entire tile with a scalar value.
       // Equivalent to: tile[:] = scalar  (like torch.full_like(tile, scalar))
       TEXPANDS(acc_ub, 0.0f);
-      PipeBarrierVec();
+      PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
       for (int32_t i = valid; i < ChunkSize; ++i) {
         UbND<float, 1, HTC> s_row_i;
         TASSIGN(s_row_i, SUbAddr + i * RowBytes);
         TMOV(s_row_i, acc_ub);
-        PipeBarrierVec();
+        PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
       }
 
       // ── DMA: store g_sum from UB → GM (MTE3 pipe) ────────────────────
@@ -402,12 +402,12 @@ AICORE void cumsum_kernel(__gm__ float *g_ptr, __gm__ float *g_sum_ptr,
           UbND<float, 1, HTC> g_row_0;
           TASSIGN(g_row_0, GUbAddr);
           TMOV(acc_ub, g_row_0);
-          PipeBarrierVec();
+          PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
 
           UbND<float, 1, HTC> s_row_0;
           TASSIGN(s_row_0, SUbAddr);
           TMOV(s_row_0, acc_ub);
-          PipeBarrierVec();
+          PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
 
           // acc += g[i]; g_sum[i] = acc
           for (int32_t i = 1; i < valid; ++i) {
@@ -422,17 +422,17 @@ AICORE void cumsum_kernel(__gm__ float *g_ptr, __gm__ float *g_sum_ptr,
             UbND<float, 1, HTC> s_row_i;
             TASSIGN(s_row_i, SUbAddr + i * RowBytes);
             TMOV(s_row_i, acc_ub);
-            PipeBarrierVec();
+            PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
           }
 
           // Zero-fill padding rows
           TEXPANDS(acc_ub, 0.0f);
-          PipeBarrierVec();
+          PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
           for (int32_t i = valid; i < ChunkSize; ++i) {
             UbND<float, 1, HTC> s_row_i;
             TASSIGN(s_row_i, SUbAddr + i * RowBytes);
             TMOV(s_row_i, acc_ub);
-            PipeBarrierVec();
+            PtoSetWaitFlag<PIPE_V, PIPE_S>(EVENT_ID3, EVENT_ID3);
           }
 
           // Store g_sum to GM
