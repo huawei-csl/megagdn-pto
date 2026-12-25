@@ -155,7 +155,7 @@ def _run_bisheng(cmd: list[str], timeout: int) -> None:
         print("compile:", " ".join(cmd))
     # A stream quota is not a binary specialization. Multiple execution threads
     #    may compile the same shared path; publish a complete ELF atomically.
-    output_index = cmd.index("-o")
+    output_index = cmd.index("-o") + 1
     destination = cmd[output_index]
     with open(destination + ".build.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

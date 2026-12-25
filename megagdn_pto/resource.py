@@ -73,7 +73,7 @@ def resolve(stream,requested=None,work_items=None):
     physical=physical_cores(dev);limit=pair('aclrtGetDeviceResLimit',dev)
     available=pair('aclrtGetStreamResLimit',handle)
     effective=tuple(min(p,d,s) for p,d,s in zip(physical,limit,available))
-    blocks=min(effective[0],effective[1])//VECTOR_SUBBLOCKS_PER_BLOCK
+    blocks=min(effective[0],effective[1]//VECTOR_SUBBLOCKS_PER_BLOCK)
     if requested is not None:
         if isinstance(requested,bool) or not isinstance(requested,int) or requested<=0:
             raise ValueError('block_dim must be a positive integer or None')
