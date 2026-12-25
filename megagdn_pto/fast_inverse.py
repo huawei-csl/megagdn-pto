@@ -12,6 +12,7 @@ import os
 from functools import lru_cache
 
 import torch
+from megagdn_pto.resource import resource_limited,current_budget,dispatch
 
 from megagdn_pto.compile import BLOCK_DIM, compile_tri_inverse, _KERNELS_PTO
 from megagdn_pto.kernel_libs import precomputed_minus_identity, total_chunks
@@ -44,6 +45,7 @@ def _tri_inverse_cdll():
     return lib
 
 
+@resource_limited
 def launch_tri_inverse_kernel(
     tensor_out: torch.Tensor,
     tensor_in: torch.Tensor,
@@ -65,7 +67,7 @@ def launch_tri_inverse_kernel(
     lib = _tri_inverse_cdll()
     eff_bd = min(block_dim, num_matrices)
     heads_with_flag = (num_bsnd_heads & 0xFFFF) | (0x10000 if is_lower else 0)
-    lib.call_kernel(
+    dispatch(lib.call_kernel,
         eff_bd, stream_ptr,
         _vp(tensor_out), _vp(tensor_in), _vp(minus_identity),
         matrix_size, num_matrices, heads_with_flag,
@@ -85,7 +87,7 @@ def load_tri_inverse():
         num_matrices: int,
         num_bsnd_heads: int = 0,
         cu_seqlens: torch.Tensor | None = None,
-        block_dim: int = BLOCK_DIM,
+        block_dim: int | None = None,
         stream_ptr=None,
         is_lower: bool = False,
     ) -> None:
@@ -186,7 +188,7 @@ def solve_tril(
         tensor_out, A_fp16, minus_identity,
         chunk_size, num_matrices, num_heads,
         cu_seqlens=cu32,
-        block_dim=BLOCK_DIM,
+        block_dim=None,
         is_lower=True,
     )
     if out_fp16 is None:

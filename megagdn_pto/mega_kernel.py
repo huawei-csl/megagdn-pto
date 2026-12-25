@@ -14,6 +14,7 @@ import ctypes
 import os
 
 import torch
+from megagdn_pto.resource import resource_limited,current_budget,dispatch
 
 from megagdn_pto.compile import BLOCK_DIM, _KERNELS_PTO, compile_mega_kernel
 from megagdn_pto.kernel_libs import (
@@ -49,6 +50,7 @@ def _load_mega_kernel(
     return lib
 
 
+@resource_limited
 def run_mega_kernel(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -90,7 +92,7 @@ def run_mega_kernel(
     C = chunk_size
     T = q.shape[1]
     N_seq = int(cu_seqlens.numel()) - 1
-    bd = block_dim or BLOCK_DIM
+    bd = current_budget(block_dim).blocks
 
     if cu_seqlens.dtype != torch.int32:
         cu_seqlens = cu_seqlens.to(torch.int32)
@@ -133,7 +135,7 @@ def run_mega_kernel(
     lib = _load_mega_kernel(hidden_size=D, chunk_size=C, cpp_mtime_ns=mtime)
     # empty the torch_npu taskqueue:
     stream = torch.npu.current_stream()._as_parameter_
-    lib.call_kernel(
+    dispatch(lib.call_kernel,
         bd, stream,
         _vp(q), _vp(k), _vp(v), _vp(g_in), _vp(beta),
         _vp(msk_lower), _vp(msk_full), _vp(minus_identity), _vp(cu_seqlens),

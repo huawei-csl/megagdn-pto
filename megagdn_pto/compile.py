@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import fcntl
+import tempfile
 from functools import lru_cache
 
 import torch
@@ -151,7 +153,22 @@ def _common_flags(*, hidden_size: int, chunk_size: int) -> list[str]:
 def _run_bisheng(cmd: list[str], timeout: int) -> None:
     if os.environ.get("VERBOSE_COMPILE"):
         print("compile:", " ".join(cmd))
-    subprocess.run(cmd, check=True, timeout=timeout)
+    # A stream quota is not a binary specialization. Multiple execution threads
+    #    may compile the same shared path; publish a complete ELF atomically.
+    output_index = cmd.index("-o") + 1
+    destination = cmd[output_index]
+    with open(destination + ".build.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fd, temporary = tempfile.mkstemp(prefix=".mega-build-", suffix=".so",dir=os.path.dirname(destination))
+        os.close(fd)
+        try:
+            atomic_cmd = list(cmd)
+            atomic_cmd[output_index] = temporary
+            subprocess.run(atomic_cmd, check=True, timeout=timeout)
+            os.replace(temporary, destination)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 @lru_cache(maxsize=None)
